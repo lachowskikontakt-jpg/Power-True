@@ -490,3 +490,46 @@ async def startup():
             "goal": None, "phone": None, "created_at": now_iso(),
         }
         await db.users.insert_one(admin)
+        logger.info("Admin seeded")
+    else:
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password), "role": "admin"}})
+        logger.info("Admin password synchronized")
+
+    if await db.settings.find_one({"key": "trainer"}) is None:
+        await db.settings.insert_one({"key": "trainer", "value": {
+            "name": "Trener Łukasz",
+            "bio": "Trener personalny. Specjalizacja: budowa siły, sylwetka i korekcja techniki.",
+            "phone": "", "email": admin_email, "hours": "Pon-Pt 8:00-20:00",
+            "instagram": "", "avatar_url": "",
+        }})
+        logger.info("Trainer profile seeded")
+
+    if await db.exercises.count_documents({}) == 0:
+        admin = await db.users.find_one({"role": "admin"})
+        for ex in SAMPLE_EXERCISES:
+            doc = dict(ex)
+            doc.update({"id": str(uuid.uuid4()), "created_by": admin["id"] if admin else None,
+                        "video_url": None, "is_deleted": False, "created_at": now_iso()})
+            await db.exercises.insert_one(doc)
+        logger.info("Exercises seeded")
+
+    if EMERGENT_KEY:
+        try:
+            init_storage()
+            logger.info("Storage initialized")
+        except Exception as e:
+            logger.error(f"Storage init failed: {e}")
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
