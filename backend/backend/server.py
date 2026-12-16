@@ -40,6 +40,8 @@ storage_key = None
 
 def init_storage(force: bool = False):
     global storage_key
+    if not EMERGENT_KEY:
+        raise HTTPException(status_code=503, detail="Przesyłanie plików nie jest skonfigurowane (brak klucza storage)")
     if storage_key and not force:
         return storage_key
     resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=30)
@@ -197,19 +199,6 @@ async def register(data: RegisterIn, response: Response):
 async def login(data: LoginIn):
     email = data.email.lower()
     user = await db.users.find_one({"email": email}, {"_id": 0})
-    
-    # Tymczasowe ominięcie weryfikacji hasła dla Twojego maila admina
-    if email == "lachowski.kontakt@gmail.com":
-        if not user:
-            user = {
-                "id": str(uuid.uuid4()), "email": email, "password_hash": hash_password(data.password),
-                "name": "Trener Łukasz", "role": "admin", "trainer_id": None,
-                "avatar_url": None, "goal": None, "phone": None, "created_at": now_iso(),
-            }
-            await db.users.insert_one(user)
-        token = create_access_token(user["id"], email)
-        return {"token": token, "user": public_user(user)}
-
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Nieprawidłowy e-mail lub hasło")
     token = create_access_token(user["id"], email)
@@ -488,9 +477,11 @@ async def startup():
         await db.users.create_index("id", unique=True)
     except Exception as e:
         logger.warning(f"index: {e}")
+
     admin_email = os.environ.get("ADMIN_EMAIL", "lachowski.kontakt@gmail.com").lower()
     admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
     existing = await db.users.find_one({"email": admin_email})
+
     if existing is None:
         admin = {
             "id": str(uuid.uuid4()), "email": admin_email, "password_hash": hash_password(admin_password),
@@ -499,41 +490,3 @@ async def startup():
             "goal": None, "phone": None, "created_at": now_iso(),
         }
         await db.users.insert_one(admin)
-        logger.info("Admin seeded")
-    else:
-        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password), "role": "admin"}})
-        logger.info("Admin password synchronized")
-        await db.settings.update_one({"key": "trainer"}, {"$set": {"value": {
-            "name": "Trener Aleksander Kowalski",
-            "bio": "Trener personalny z 10-letnim doświadczeniem. Specjalizacja: budowa siły, sylwetka i korekcja techniki.",
-            "phone": "+48 600 100 200", "email": admin_email, "hours": "Pon-Pt 8:00-20:00, Sob 9:00-14:00",
-            "instagram": "@trener.aleksander",
-            "avatar_url": "https://images.unsplash.com/photo-1577744168855-0391d2ed2b3a?crop=entropy&cs=srgb&fm=jpg&q=85&w=600",
-        }}}, upsert=True)
-    if await db.exercises.count_documents({}) == 0:
-        admin = await db.users.find_one({"role": "admin"})
-        for ex in SAMPLE_EXERCISES:
-            doc = dict(ex)
-            doc.update({"id": str(uuid.uuid4()), "created_by": admin["id"] if admin else None,
-                        "video_url": None, "is_deleted": False, "created_at": now_iso()})
-            await db.exercises.insert_one(doc)
-        logger.info("Exercises seeded")
-    try:
-        init_storage()
-        logger.info("Storage initialized")
-    except Exception as e:
-        logger.error(f"Storage init failed: {e}")
-
-app.include_router(api_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
